@@ -47,6 +47,38 @@ A future backend (GCS, Azure Blob, ...) would get the same treatment: its
 own `storage/gcs` subpackage, `storage`'s `Disk` contract and conformance
 suite reused as-is.
 
+## Uploads the store constrains, multipart uploads and lifecycle rules
+
+Three optional capabilities sit beside `Disk`, as interfaces in this
+package with no backend import: `storage/s3` implements all of them,
+`storage/local` none (it has no native equivalent). Check with a type
+assertion on the `Disk` you hold, or depend on `*s3.Disk` directly.
+
+- `ConstrainedUploader` — `PresignedPut(ctx, path, ttl, PutConstraints{...})`
+  returns a `SignedRequest` (method, URL and the exact headers to send)
+  bound to a `ContentType` and `ContentLength`: SigV4 signs both headers,
+  so the store itself refuses a body of another length or another type —
+  unlike `PresignedPutUrl`, which constrains neither, leaving a client free
+  to upload anything of any size to the key until the URL expires.
+  `PresignedGet(ctx, path, ttl, DownloadOptions{...})` signs a download whose
+  response carries the given `Content-Type` and `Content-Disposition`
+  (S3's `response-content-*` overrides), whatever the object was stored
+  with — `attachment` keeps a browser from rendering user content.
+- `MultipartUploader` — resumable uploads of large files, still never
+  through your server: `CreateMultipartUpload`, then a `PresignedUploadPart`
+  per numbered part (each optionally bound to its size) that the client
+  sends in parallel and retries alone; `ListUploadedParts` tells a client
+  that restarted which parts already arrived; `CompleteMultipartUpload`
+  joins them, `AbortMultipartUpload` discards them. Unfinished uploads keep
+  their parts (and their cost) until aborted or expired by a lifecycle
+  rule. A missing or finished upload is `storage.ErrUploadNotFound`.
+- `LifecycleManager` — `SetLifecycleRules` adds bucket rules the store
+  applies on its own schedule: expire objects under a prefix after N days,
+  abort multipart uploads unfinished after N days. A rule replaces the one
+  with the same ID and keeps the bucket's others; prefixes are relative to
+  the Disk's own prefix. The read-modify-write isn't atomic, so set rules
+  from one place.
+
 ## `ErrFileNotFound`
 
 Both backends translate their own not-found response (`fs.ErrNotExist` for
