@@ -97,7 +97,9 @@ func (r *repository[T]) GetMany(ctx context.Context, queryFn QueryFn) ([]T, erro
 
 func (r *repository[T]) Count(ctx context.Context, queryFn QueryFn) (int, error) {
 	var item T
-	return queryFn(r.db.NewSelect().Model(newModelTarget(&item))).Count(ctx)
+	// bun 1.3 counts in int64; Count keeps returning int.
+	n, err := queryFn(r.db.NewSelect().Model(newModelTarget(&item))).Count(ctx)
+	return int(n), err
 }
 
 func (r *repository[T]) Exists(ctx context.Context, queryFn QueryFn) (bool, error) {
