@@ -72,7 +72,7 @@ func (h *handlers) listTasks(c gofiber.Ctx) error {
 	go func() {
 		defer wg.Done()
 		items, getErr = h.repo.GetMany(ctx, func(q *bun.SelectQuery) *bun.SelectQuery {
-			return q.Order("created_at DESC").Limit(limit).Offset(offset)
+			return q.Order("created_at DESC").Limit(int64(limit)).Offset(int64(offset))
 		})
 	}()
 	go func() {
