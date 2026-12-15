@@ -259,14 +259,42 @@ func (d *Disk) Missing(ctx context.Context, p string) (bool, error) {
 	return !exists, err
 }
 
+// Delete removes paths. One path is one DELETE request; several go
+// through S3's bulk delete, up to 1000 keys per request, so deleting a
+// large set of files costs a request per thousand rather than per file.
+// S3's DELETE is already idempotent (no error for a missing key), so
+// there's no fs.ErrNotExist-equivalent to swallow here.
 func (d *Disk) Delete(ctx context.Context, paths ...string) error {
-	var errs []error
-	for _, p := range paths {
-		// S3's DELETE is already idempotent (no error for a missing key),
-		// so there's no fs.ErrNotExist-equivalent to swallow here.
-		if err := d.client.RemoveObject(ctx, d.bucket, d.key(p), minio.RemoveObjectOptions{}); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+	switch len(paths) {
+	case 0:
+		return nil
+	case 1:
+		if err := d.client.RemoveObject(ctx, d.bucket, d.key(paths[0]), minio.RemoveObjectOptions{}); err != nil {
+			return fmt.Errorf("storage/s3: %s: %w", paths[0], err)
 		}
+		return nil
+	}
+
+	objects := make(chan minio.ObjectInfo)
+	go func() {
+		defer close(objects)
+		for _, p := range paths {
+			select {
+			case objects <- minio.ObjectInfo{Key: d.key(p)}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	var errs []error
+	for result := range d.client.RemoveObjects(ctx, d.bucket, objects, minio.RemoveObjectsOptions{}) {
+		if result.Err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", d.unkey(result.ObjectName), result.Err))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("storage/s3: %w", errors.Join(errs...))
